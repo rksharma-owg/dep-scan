@@ -1,0 +1,201 @@
+name: Timestamp preflight pythonapp
+
+on:
+  push:
+    branches: [ci/cyclonedx-timestamp-preflight]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+        ref: 347250542f1b442e1078346104257d26c2addb4c
+        fetch-depth: 2
+    - name: Verify contribution and upstream baseline
+      shell: bash
+      run: |
+        test "$(git rev-parse HEAD)" = 347250542f1b442e1078346104257d26c2addb4c
+        test "$(git rev-parse HEAD^)" = 2894c993ec9cc52b09f5d2aa68133b8a7e0569b4
+    - name: Install uv
+      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      with:
+        python-version: '3.12'
+    - name: Install dependencies
+      run: |
+        uv sync --all-extras --all-packages --dev
+    - name: Ruff
+      run: |
+        uv run ruff check .
+    - name: Pyrefly
+      run: |
+        uv run pyrefly check
+    - name: Keep the decisions schema in step with the analyzer registry
+      run: |
+        uv run python -m contrib.gen_decisions_schema --check
+  build:
+    env:
+      VDB_DATABASE_URL: "ghcr.io/appthreat/vdb7-app-2y:v7.0.x-xz"
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        # bash stops at the first failing command on every runner. The Windows
+        # default, pwsh, only reports the exit code of the last command in a
+        # step, which hid failures behind the command that followed them.
+        shell: bash
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-26, windows-latest]
+        python-version: ['3.11', '3.12', '3.13', '3.14']
+        # macOS runners are scarce, so macOS runs only the latest Python.
+        exclude:
+          - os: macos-26
+            python-version: '3.11'
+          - os: macos-26
+            python-version: '3.12'
+          - os: macos-26
+            python-version: '3.13'
+      fail-fast: false
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+        ref: 347250542f1b442e1078346104257d26c2addb4c
+        fetch-depth: 2
+    - name: Verify contribution and upstream baseline
+      shell: bash
+      run: |
+        test "$(git rev-parse HEAD)" = 347250542f1b442e1078346104257d26c2addb4c
+        test "$(git rev-parse HEAD^)" = 2894c993ec9cc52b09f5d2aa68133b8a7e0569b4
+    - name: Install uv
+      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Use Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      with:
+        node-version: '24.x'
+        package-manager-cache: false
+    - name: Set up JDK
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+      with:
+        distribution: 'temurin'
+        java-version: '21'
+    - name: Install the Nu HTML Checker jar
+      # The HTML report's tests validate their pages with the Nu HTML
+      # Checker when its jar sits in node_modules at the repository root.
+      # Linux and macOS keep the check on (Java comes from the step
+      # above); Windows runners skip it, as the test's skip records.
+      if: ${{ runner.os != 'Windows' }}
+      run: npm install --prefix "$GITHUB_WORKSPACE" --no-save --no-package-lock --no-fund vnu-jar
+    - name: Require the Nu HTML Checker on Linux
+      # With the variable set, the HTML report's tests fail instead of
+      # skipping when the checker is missing, so a broken install above
+      # cannot pass unnoticed on the runners that are meant to run it.
+      if: ${{ runner.os == 'Linux' }}
+      run: echo "DEPSCAN_REQUIRE_VNU=1" >> "$GITHUB_ENV"
+    - name: Trim CI agent
+      # The script removes apt packages and Linux directories.
+      if: ${{ runner.os == 'Linux' }}
+      run: |
+        chmod +x contrib/free_disk_space.sh
+        ./contrib/free_disk_space.sh
+    - name: Install dependencies
+      run: |
+        uv sync --all-extras --all-packages --dev
+        npm install -g @cdxgen/cdxgen@13.9.0
+    - name: Test with pytest
+      run: |
+        # Run the top-level depscan tests, the analysis-lib tests (which
+        # include the CSAF VEX generate-and-validate suite) and the server
+        # tests.
+        uv run pytest --cov=depscan test packages/analysis-lib/tests packages/server-lib/tests
+        uv run depscan scan --config .config/depscan-dev.toml
+      env:
+        SCAN_DEBUG_MODE: debug
+    - name: Validate what this version writes with cdx-validate
+      # The cdxgen install above ships cdx-validate. The fixture scan of
+      # this version writes the VDR at CycloneDX 1.7 and the standalone
+      # CycloneDX VEX, and both must pass the schema and the deep checks.
+      # cdx-validate exits 3 when a compliance benchmark finding reaches
+      # --fail-severity, which a valid document can still collect, so exit
+      # 3 does not fail the step; --strict makes a schema or deep failure
+      # exit 2, which does, and the jq checks read the two validity fields.
+      if: ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' }}
+      run: |
+        uv run depscan scan test/data/ci-fixture -t js --reports-dir ci-validate --no-banner
+        uv run depscan vex ci-validate --write
+        for doc in sbom-js.vdr.json depscan.vex.json; do
+          status=0
+          cdx-validate --strict -i "ci-validate/$doc" -r json -o "ci-validate/$doc.check.json" || status=$?
+          if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then
+            echo "cdx-validate rejected $doc with exit code $status" >&2
+            exit 1
+          fi
+          jq -e '.schemaValid and .deepValid' "ci-validate/$doc.check.json" > /dev/null
+        done
+    - name: purl tests
+      run: |
+        uv run depscan scan "pkg:pypi/requests@2.32.1"
+        uv run depscan scan "pkg:pypi/requests@4.0.0"
+        uv run depscan scan "pkg:pypi/reqwestss@0.1.0"
+        uv run depscan scan "pkg:npm/%40appthreat/cdxgen@7.0.5"
+        uv run depscan scan "pkg:npm/%40appthreat/cdxgen@7.1.0"
+        uv run depscan scan "pkg:npm/fsevents@1.2.10"
+        uv run depscan scan "pkg:npm/@biomejs/biome@1.8.1"
+      env:
+        PYTHONIOENCODING: utf-8
+    - name: Custom data tests
+      run: |
+        mkdir -p custom_vulns
+        cat > custom_vulns/private.yaml <<EOF
+        dataType: CVE_RECORD
+        dataVersion: "5.2"
+        cveMetadata:
+          cveId: PRIVATE-DEPSCAN-TEST
+          assignerOrgId: 00000000-0000-4000-8000-000000000000
+          state: PUBLISHED
+          datePublished: "2024-01-01T00:00:00Z"
+          dateUpdated: "2024-01-01T00:00:00Z"
+        containers:
+          cna:
+            providerMetadata:
+              orgId: 00000000-0000-4000-8000-000000000000
+            descriptions:
+              - lang: en
+                value: "Depscan Test Vulnerability"
+            affected:
+              - vendor: internal
+                product: custom-test
+                packageName: custom-test
+                packageURL: pkg:pypi/custom-test
+                versions:
+                  - version: "1.0.0"
+                    status: affected
+                    versionType: semver
+        EOF
+
+        uv run depscan scan "pkg:pypi/custom-test@1.0.0" --custom-data custom_vulns
+      if: ${{ matrix.os == 'ubuntu-latest' }}
+      env:
+        PYTHONIOENCODING: utf-8
+    - name: Doctor report
+      # The doctor report must validate against its published schema on every
+      # runner, whatever tools the runner has; a missing tool is a reported
+      # state and must not fail the step.
+      run: |
+        uv run depscan doctor --format json > doctor-report.json
+        uv run python -c "import json; from analysis_lib.findings.schemas import validate; validate('depscan-doctor', json.load(open('doctor-report.json')))"
+        uv run depscan doctor
+      env:
+        PYTHONIOENCODING: utf-8
+    - name: Upload doctor report
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: doctor-report-${{ matrix.os }}-${{ matrix.python-version }}
+        path: doctor-report.json
