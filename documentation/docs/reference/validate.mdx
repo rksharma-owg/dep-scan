@@ -6,14 +6,14 @@ title: Validating VEX and VDR documents
 
 ## Why a standalone validator
 
-dep-scan validates every document it generates in-process, but you often need to validate a document *after* the fact: one committed to a repository, one received from a supplier, or one produced by a different tool whose conformance you want to confirm. `depscan validate` exposes the same offline validation dep-scan uses internally as a command you can run against arbitrary files. It ships with dep-scan and requires no network access. For CycloneDX files it uses the schema verdict from `cdx-validate` when the executable is on PATH, and uses the bundled schemas otherwise.
+dep-scan validates every document it generates in-process, but you often need to validate a document *after* the fact: one committed to a repository, one received from a supplier, or one produced by a different tool whose conformance you want to confirm. `depscan validate` ships with dep-scan and checks arbitrary files without network access.
 
 ## Supported formats and auto-detection
 
 The command handles the two document families dep-scan works with and detects which one each file is:
 
 - **CSAF VEX**, validated against the bundled CSAF 2.0 or 2.1 JSON Schema (with a real RFC 3339 `date-time` check) plus the CSAF §6.1 mandatory semantic tests. The CSAF version is read from `document.csaf_version` unless you override it.
-- **CycloneDX VDR/VEX**, validated by `cdx-validate` when available, or against the bundled CycloneDX JSON Schema matching the document's `specVersion` (1.4 through 1.7). Compliance scores from `cdx-validate` do not affect the result.
+- **CycloneDX VDR/VEX**, validated by `cdx-validate` when available on PATH. For CycloneDX 1.4 and 1.5, or when the executable is absent, dep-scan uses the bundled JSON Schema matching the document's `specVersion`. The bundled schemas cover 1.4 through 1.7. Compliance scores from `cdx-validate` do not affect the result.
 
 Detection uses the document contents: a `bomFormat` of `CycloneDX` (or a `specVersion` field) selects CycloneDX, while a `document` object with a `csaf_version` or `category` selects CSAF. Pass `--input-format csaf` or `--input-format cyclonedx` to force one when a file cannot be auto-detected or when you want to validate against a specific family; the default, `--input-format auto`, detects each file.
 

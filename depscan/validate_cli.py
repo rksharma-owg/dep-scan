@@ -7,8 +7,8 @@ Validates one or more documents produced by dep-scan *or any other tool*:
 
 * **CSAF VEX** -- against the bundled CSAF JSON Schema (with an RFC 3339
   ``date-time`` check) plus the CSAF §6.1 mandatory semantic tests.
-* **CycloneDX VDR/VEX** -- against the bundled CycloneDX schema matching the
-  document's ``specVersion``, using ``cdx-validate`` when installed.
+* **CycloneDX VDR/VEX** -- using ``cdx-validate`` when installed, with bundled
+  schemas for CycloneDX 1.4 and 1.5 or when the executable is absent.
 
 The document format is auto-detected per file; ``--input-format`` forces one.
 All validation is offline. Exit status is 1 when any document is invalid.
@@ -159,7 +159,11 @@ def _validate_file(
         return {"file": json_path(path), "format": None, "valid": False, "errors": [message]}
 
     resolved = detect_format(doc) if doc_format == "auto" else doc_format
-    command = find_executable("cdx-validate") if resolved == FORMAT_CYCLONEDX else None
+    spec_version = doc.get("specVersion") if isinstance(doc, dict) else None
+    # cdx-validate starts at 1.6; the bundled schemas also support 1.4 and 1.5.
+    command = None
+    if resolved == FORMAT_CYCLONEDX and spec_version not in ("1.4", "1.5"):
+        command = find_executable("cdx-validate")
     if command:
         detected, errors = FORMAT_CYCLONEDX, _validate_with_cdxgen(command, doc)
     else:

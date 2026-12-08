@@ -427,6 +427,29 @@ def test_validate_rejects_invalid_cyclonedx_timestamp(monkeypatch, capfd, tmp_pa
     assert any("metadata/timestamp" in error for error in result["errors"])
 
 
+@pytest.mark.parametrize("spec_version", ["1.4", "1.5"])
+def test_validate_preserves_legacy_cyclonedx_support_with_cdx_validate_installed(
+    monkeypatch, capfd, tmp_path, spec_version
+):
+    path = tmp_path / "legacy.cdx.json"
+    _write_cyclonedx(path)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["specVersion"] = spec_version
+    path.write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.setattr(validate_cli, "find_executable", lambda _: "cdx-validate")
+    monkeypatch.setattr(validate_cli, "build_command", list)
+
+    def reject_unsupported_version(argv, **kwargs):
+        report_path = Path(argv[argv.index("--report-file") + 1])
+        report_path.write_text('{"schemaValid": false, "validationErrors": []}', encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 2, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", reject_unsupported_version)
+    assert run_main(monkeypatch, ["validate", str(path), "--format", "json"]) == 0
+    result = json.loads(capfd.readouterr().out)["results"][0]
+    assert result["valid"]
+
+
 @pytest.mark.parametrize("schema_valid,code,expected", [(True, 3, 0), (False, 2, 1)])
 def test_validate_delegates_cyclonedx_when_cdx_validate_is_installed(
     monkeypatch, capfd, tmp_path, schema_valid, code, expected
