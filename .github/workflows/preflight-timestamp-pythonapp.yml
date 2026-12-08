@@ -15,13 +15,13 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         persist-credentials: false
-        ref: 347250542f1b442e1078346104257d26c2addb4c
-        fetch-depth: 2
+        ref: 57f47c729f44141129cefd4083313d779636cc78
+        fetch-depth: 3
     - name: Verify contribution and upstream baseline
       shell: bash
       run: |
-        test "$(git rev-parse HEAD)" = 347250542f1b442e1078346104257d26c2addb4c
-        test "$(git rev-parse HEAD^)" = 2894c993ec9cc52b09f5d2aa68133b8a7e0569b4
+        test "$(git rev-parse HEAD)" = 57f47c729f44141129cefd4083313d779636cc78
+        test "$(git rev-parse HEAD~2)" = 2894c993ec9cc52b09f5d2aa68133b8a7e0569b4
     - name: Install uv
       uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
       with:
@@ -65,13 +65,13 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         persist-credentials: false
-        ref: 347250542f1b442e1078346104257d26c2addb4c
-        fetch-depth: 2
+        ref: 57f47c729f44141129cefd4083313d779636cc78
+        fetch-depth: 3
     - name: Verify contribution and upstream baseline
       shell: bash
       run: |
-        test "$(git rev-parse HEAD)" = 347250542f1b442e1078346104257d26c2addb4c
-        test "$(git rev-parse HEAD^)" = 2894c993ec9cc52b09f5d2aa68133b8a7e0569b4
+        test "$(git rev-parse HEAD)" = 57f47c729f44141129cefd4083313d779636cc78
+        test "$(git rev-parse HEAD~2)" = 2894c993ec9cc52b09f5d2aa68133b8a7e0569b4
     - name: Install uv
       uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
       with:
