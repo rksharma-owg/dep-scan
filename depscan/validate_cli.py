@@ -8,7 +8,7 @@ Validates one or more documents produced by dep-scan *or any other tool*:
 * **CSAF VEX** -- against the bundled CSAF JSON Schema (with an RFC 3339
   ``date-time`` check) plus the CSAF §6.1 mandatory semantic tests.
 * **CycloneDX VDR/VEX** -- against the bundled CycloneDX schema matching the
-  document's ``specVersion``.
+  document's ``specVersion``, using ``cdx-validate`` when installed.
 
 The document format is auto-detected per file; ``--input-format`` forces one.
 All validation is offline. Exit status is 1 when any document is invalid.
@@ -24,14 +24,20 @@ text lines. An invalid document is a result, not an error of the verb.
 import argparse
 import json
 import os
+import subprocess
 import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional
 
 from analysis_lib.validation import (
     FORMAT_CSAF,
     FORMAT_CYCLONEDX,
+    detect_format,
+    validate_cyclonedx,
     validate_document,
 )
+from xbom_lib.process import build_command, find_executable, tool_env
 
 from depscan import get_version
 from depscan.commands.output import (
@@ -92,6 +98,41 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _validate_with_cdxgen(command: str, doc: Any) -> List[str]:
+    """Use only the schema verdict, independent of the compliance score."""
+    try:
+        with TemporaryDirectory() as directory:
+            snapshot = Path(directory) / "bom.json"
+            report_path = Path(directory) / "report.json"
+            snapshot.write_text(json.dumps(doc), encoding="utf-8")
+            process = subprocess.run(
+                build_command([
+                    command, "--input", str(snapshot), "--report", "json",
+                    "--report-file", str(report_path), "--no-deep", "--strict",
+                ]),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+                env=tool_env(),
+            )
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return [f"cdx-validate could not validate the CycloneDX document: {exc}"]
+
+    if process.returncode not in (0, 2, 3) or not isinstance(report, dict):
+        return [f"cdx-validate did not produce a schema result (exit {process.returncode})"]
+    schema_valid = report.get("schemaValid")
+    if schema_valid is True:
+        return []
+    if schema_valid is False:
+        details = report.get("validationErrors")
+        if isinstance(details, list) and details:
+            return [str(detail) for detail in details]
+        return validate_cyclonedx(doc) or ["cdx-validate rejected the CycloneDX schema"]
+    return ["cdx-validate did not produce a schema verdict"]
+
+
 def _validate_file(
     path: str, doc_format: str, csaf_version, quiet: bool, json_output: bool
 ) -> Dict[str, Any]:
@@ -117,7 +158,12 @@ def _validate_file(
             print(f"[INVALID] {path}: {message}")
         return {"file": json_path(path), "format": None, "valid": False, "errors": [message]}
 
-    detected, errors = validate_document(doc, doc_format, csaf_version)
+    resolved = detect_format(doc) if doc_format == "auto" else doc_format
+    command = find_executable("cdx-validate") if resolved == FORMAT_CYCLONEDX else None
+    if command:
+        detected, errors = FORMAT_CYCLONEDX, _validate_with_cdxgen(command, doc)
+    else:
+        detected, errors = validate_document(doc, doc_format, csaf_version)
     label = detected or "unknown"
     if errors:
         if not json_output:

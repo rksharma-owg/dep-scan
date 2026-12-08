@@ -2,6 +2,8 @@
 
 from typing import Any, Dict
 
+import pytest
+
 from analysis_lib.validation import (
     FORMAT_CSAF,
     FORMAT_CYCLONEDX,
@@ -108,3 +110,24 @@ def test_validate_cyclonedx_flags_naive_timestamp():
 def test_validate_document_unknown_format():
     fmt, errors = validate_document({"nothing": "useful"})
     assert fmt is None and errors and "could not detect" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "timestamp,valid",
+    [
+        ("2024-02-29t12:00:00.123z", True),
+        ("2017-01-01T00:59:60+01:00", True),
+        ("2017-01-01T00:58:60+01:00", False),
+        ("2026-07-24T12:00:00+24:00", False),
+    ],
+)
+def test_validate_cyclonedx_checks_timestamp_values(timestamp, valid):
+    doc = _min_cyclonedx()
+    doc["metadata"]["timestamp"] = timestamp
+
+    errors = validate_cyclonedx(doc)
+
+    if valid:
+        assert errors == []
+    else:
+        assert any("metadata/timestamp" in error for error in errors)

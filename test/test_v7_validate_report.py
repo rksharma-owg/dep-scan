@@ -13,6 +13,7 @@ calls, and each stub has a positive control proving it ran.
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -20,7 +21,7 @@ import pytest
 
 from analysis_lib.findings.schemas import validate as validate_schema
 from analysis_lib.vex.csaf import build_csaf
-from depscan import api, cli
+from depscan import api, cli, validate_cli
 from depscan.commands.output import json_path
 from depscan.validate_cli import _build_parser
 
@@ -265,6 +266,7 @@ def test_an_unexpected_error_prints_the_error_document(monkeypatch, capfd, tmp_p
     path = _write_cyclonedx(tmp_path / "given.cdx.json")
     calls = []
 
+    monkeypatch.setattr(validate_cli, "find_executable", lambda _: None)
     def raising_validate_document(doc, doc_format, csaf_version):
         calls.append(path)
         raise RuntimeError("boom")
@@ -291,6 +293,7 @@ def test_an_unexpected_error_in_text_mode_keeps_stdout_empty(
     writes on stderr; pytest owns the logging handlers, so the record is
     asserted through caplog instead of the stream."""
     path = _write_cyclonedx(tmp_path / "given.cdx.json")
+    monkeypatch.setattr(validate_cli, "find_executable", lambda _: None)
     monkeypatch.setattr(
         "depscan.validate_cli.validate_document",
         lambda doc, doc_format, csaf_version: (_ for _ in ()).throw(RuntimeError("boom")),
@@ -398,3 +401,56 @@ def test_an_unexpected_load_error_prints_the_error_document(monkeypatch, capfd, 
     assert "boom" in captured.err
     # Positive control: the stub really replaced the loader.
     assert calls == [str(scan_dir)]
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        "2026-02-30T12:00:00Z",
+        "2023-02-29T12:00:00Z",
+        "2026-07-24T25:00:00Z",
+        "2026-07-24T12:00:00+05:99",
+        "2026-07-24T12:00:00Z\n",
+    ],
+)
+def test_validate_rejects_invalid_cyclonedx_timestamp(monkeypatch, capfd, tmp_path, timestamp):
+    monkeypatch.setattr(validate_cli, "find_executable", lambda _: None)
+    path = tmp_path / "invalid-timestamp.cdx.json"
+    _write_cyclonedx(path)
+    document = json.loads(path.read_text())
+    document["metadata"]["timestamp"] = timestamp
+    path.write_text(json.dumps(document))
+
+    assert run_main(monkeypatch, ["validate", str(path), "--format", "json"]) == 1
+    result = json.loads(capfd.readouterr().out)["results"][0]
+    assert not result["valid"]
+    assert any("metadata/timestamp" in error for error in result["errors"])
+
+
+@pytest.mark.parametrize("schema_valid,code,expected", [(True, 3, 0), (False, 2, 1)])
+def test_validate_delegates_cyclonedx_when_cdx_validate_is_installed(
+    monkeypatch, capfd, tmp_path, schema_valid, code, expected
+):
+    path = _write_cyclonedx(tmp_path / "given.cdx.json")
+    monkeypatch.setattr(
+        validate_cli, "find_executable", lambda name: name if name == "cdx-validate" else None,
+    )
+    monkeypatch.setattr(validate_cli, "build_command", list)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        snapshot = Path(argv[argv.index("--input") + 1])
+        assert snapshot.is_absolute()
+        assert json.loads(snapshot.read_text(encoding="utf-8")) == json.loads(Path(path).read_text())
+        assert "--no-deep" in argv
+        report = {"schemaValid": schema_valid, "validationErrors": []}
+        report_path = Path(argv[argv.index("--report-file") + 1])
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+        return subprocess.CompletedProcess(argv, code, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert run_main(monkeypatch, ["validate", path, "--format", "json"]) == expected
+    result = json.loads(capfd.readouterr().out)["results"][0]
+    assert calls
+    assert result["valid"] is schema_valid

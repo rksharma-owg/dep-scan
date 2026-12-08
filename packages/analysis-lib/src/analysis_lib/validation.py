@@ -17,6 +17,7 @@ All validation is offline and never touches the network.
 
 import json
 import re
+from datetime import date
 from importlib import resources
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -32,7 +33,8 @@ FORMAT_CYCLONEDX = "cyclonedx"
 # missing its timezone would pass. We register our own RFC 3339 check (lenient
 # on the case of ``T``/``Z`` per RFC 3339, unlike the stricter CSAF §2.3 rule).
 _RFC3339_LENIENT = re.compile(
-    r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$"
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})"
+    r"(?:\.[0-9]+)?(?:[Zz]|([+-])([0-9]{2}):([0-9]{2}))"
 )
 CYCLONEDX_FORMAT_CHECKER = FormatChecker()
 
@@ -41,7 +43,23 @@ CYCLONEDX_FORMAT_CHECKER = FormatChecker()
 def _check_cdx_date_time(value: Any) -> bool:
     if not isinstance(value, str):
         return True
-    return bool(_RFC3339_LENIENT.match(value))
+    match = _RFC3339_LENIENT.fullmatch(value)
+    if match is None:
+        return False
+    day, hours, minutes, seconds, sign, offset_hours, offset_minutes = match.groups()
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return False
+    hour, minute, second = int(hours), int(minutes), int(seconds)
+    offset_hour, offset_minute = int(offset_hours or 0), int(offset_minutes or 0)
+    if hour > 23 or minute > 59 or offset_hour > 23 or offset_minute > 59:
+        return False
+    if second < 60:
+        return True
+    offset = (offset_hour * 60 + offset_minute) * (-1 if sign == "-" else 1)
+    # Leap seconds can appear at other local times after applying the UTC offset.
+    return second == 60 and (hour * 60 + minute - offset) % 1440 == 1439
 
 
 _CYCLONEDX_SCHEMAS = {
